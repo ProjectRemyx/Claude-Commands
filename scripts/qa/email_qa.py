@@ -8,7 +8,7 @@ command spends tokens only on what needs a human (or Claude) to look at.
 
 Usage
   python email_qa.py check --html build.html [--eml test-send.eml | --sent-html im-download.html] [--expected expected.json]
-                           [--figma figma.pdf] [--out qa_results.json] [--offline] [--no-validate]
+                           [--figma desktop.pdf --figma mobile.pdf] [--out qa_results.json] [--offline] [--no-validate]
   python email_qa.py doc-text  jira-export.doc        # dump a Jira Word export as plain text
 
 Status values: PASS | FLAG (definite issue) | WARN (likely issue, review) |
@@ -711,10 +711,10 @@ def leaf_blocks(soup, skip=None):
     return out
 
 
-def check_copy_vs_figma(blocks, figma_path):
-    if not figma_path:
+def check_copy_vs_figma(blocks, figma_paths):
+    if not figma_paths:
         add("figma_copy", "Copy vs Figma", "MANUAL", ["No Figma PDF supplied"], [7], ["Coded copy matches the asset", "Email matches Figma 1:1"]); return
-    txt = pdf_text(figma_path)
+    txt = "\n".join(t for t in (pdf_text(p) for p in figma_paths) if t)
     if not txt or not txt.strip():
         add("figma_copy", "Copy vs Figma", "MANUAL", ["Figma PDF has no text layer (outlined text?) — compare visually"], [7]); return
     pdf_sq = squash(txt)
@@ -862,9 +862,27 @@ def check_responsive(soup, img_inv):
     d.append(f"Images hidden on desktop (mobile-specific / show-hide): {len(mob)}")
     for r in mob:
         d.append(f"  mobile/hidden img: {r['src'].rsplit('/', 1)[-1][:60]} alt “{(r['alt'] or '')[:30]}”")
-    d.append("Responsive layout vs Figma mobile frame: see renders (if Playwright installed) and Inbox Monster mobile screenshots")
+    d.append("Mobile geometry vs the Figma mobile frame is in the `layout` check; spacing/heights need the figma_compare.py slices")
     add("responsive", "Responsive & mobile-specific images", "WARN" if undefined else "MANUAL", d, [13, 16],
         ["Items coded separately for desktop/mobile"])
+
+
+def check_layout(html, figma_paths, source_note):
+    """Desktop 640 / mobile 320 geometry + typography vs the Figma frames (layout_qa.py)."""
+    try:
+        import layout_qa
+    except Exception as e:
+        add("layout", "Layout vs Figma (geometry & type)", "MANUAL", [f"layout_qa unavailable: {e}"], [7, 13],
+            ["Email matches Figma 1:1"]); return
+    soup = BeautifulSoup(AMP_BLOCK.sub("<!--AMPBLOCK-->", html), "html.parser")
+    try:
+        r = layout_qa.analyze(soup, css_text(soup), find_regions(soup), figma_paths or [])
+    except Exception as e:  # never let the model crash the whole run
+        add("layout", "Layout vs Figma (geometry & type)", "MANUAL", [f"layout model failed: {e!r} — do the 1:1 pass by hand"],
+            [7, 13], ["Email matches Figma 1:1"]); return
+    RESULTS_EXTRA["layout_inventory"] = r["inventory"]
+    add("layout", "Layout vs Figma (geometry & type, 640 / 320)", r["status"], r["flags"] + r["warns"] + [source_note] + r["info"],
+        [7, 13], ["Email matches Figma 1:1", "Alignment considered", "Items coded separately for desktop/mobile"])
 
 
 def check_emoji(subject, preheader_text, blocks):
@@ -1245,6 +1263,15 @@ def run_check(a):
     check_fonts(soup, raw)
     check_dark(soup, raw, img_inv)
     check_responsive(soup, img_inv)
+    block_only = bool(re.search(r"CONTENTBLOCKBYKEY", raw, re.I)) and len(leaf_blocks(soup)) < 5
+    if block_only and eml_html:
+        check_layout(eml_html, a.figma, "Layout modelled on the post-send HTML (the build only stitches Content Blocks)")
+    elif block_only:
+        add("layout", "Layout vs Figma (geometry & type, 640 / 320)", "MANUAL",
+            ["The build only stitches Content Blocks — pass --sent-html (Inbox Monster HTML) or --eml to model the layout"],
+            [7, 13], ["Email matches Figma 1:1"])
+    else:
+        check_layout(raw, a.figma, "Layout modelled on the build HTML")
     check_emoji(subject, pre.get_text().split("‌")[0].strip() if pre else "", blocks)
     check_size(raw, eml_html, img_inv)
     check_basics(soup, raw)
@@ -1279,7 +1306,8 @@ def main():
     c.add_argument("--eml", help="test send saved as .eml (subject, from, tracked links, post-send size)")
     c.add_argument("--sent-html", help="post-send HTML (Inbox Monster 'Download the HTML Content'); used when no .eml")
     c.add_argument("--expected", help="expected.json built from the Jira export")
-    c.add_argument("--figma", help="Figma PDF export (text layer used for copy diff)")
+    c.add_argument("--figma", action="append",
+                   help="Figma PDF export; repeat for desktop + mobile (copy diff, and layout/type geometry vs the frames)")
     c.add_argument("--version", action="append", help="other version HTML (A/B or segment variants) to diff against")
     c.add_argument("--legal-marker", help="text that marks the start of the legal region")
     c.add_argument("--out", default="qa_results.json")

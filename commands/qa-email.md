@@ -15,7 +15,7 @@ Arguments: `$ARGUMENTS`
 - `--offline` → skip all HTTP requests (link redirects, image loads).
 - `--no-validate` → don't send the HTML to validator.w3.org. Validation is ON by default: every version is run through the Nu HTML Checker (the same service as validator.w3.org/nu, and it validates the CSS in `<style>` and `style=""` too). It validates the **build HTML from the project folder** (the base versions, i.e. `--html` + every `--version`), not the post-send/Inbox Monster HTML. AmpScript is stripped first. Only **errors** are flagged; errors matching `patterns` in `.claude/scripts/qa/validator_exceptions.json` are listed as known email exceptions. Warnings are ignored except the short `important_warnings` list, which shows as WARN, never FLAG.
 
-Scripts live in `.claude/scripts/qa/`. Deps: `beautifulsoup4 requests pillow pypdf openpyxl` (optional: `playwright` for renders).
+Scripts live in `.claude/scripts/qa/`. Deps: `beautifulsoup4 requests pillow pypdf openpyxl`, plus `pymupdf numpy` for the Figma 1:1 checks (`layout` check geometry and the `figma_compare.py` slices). Optional: `playwright` for renders.
 
 ## Step 0 — Pick the Python command
 
@@ -27,6 +27,8 @@ py      -c "import bs4, requests, PIL, pypdf, openpyxl"
 python3 -c "import bs4, requests, PIL, pypdf, openpyxl"
 ```
 Use that command everywhere below — every `python …` line in this file means "the command picked here". If one of them runs but fails only on the import, tell the user to run `<that command> -m pip install beautifulsoup4 requests pillow pypdf openpyxl` and stop. If none runs at all, say Python 3 isn't installed and stop.
+
+Then check `<that command> -c "import fitz, numpy"`. If it fails, tell the user to install them (`-m pip install pymupdf numpy`) and stop unless they say to continue without them. Without them the Figma 1:1 geometry and the side-by-side slices can't run, so rows 7 and 13 can only be MANUAL.
 
 Status vocabulary used everywhere: **PASS** (verified), **FLAG** (definite issue), **WARN** (likely issue, a human should look), **MANUAL** (cannot be verified from what I was given — say exactly what's needed), **N/A**.
 Never mark PASS on something you did not actually verify. Anything that depends on how a real email client renders is never PASS without an Inbox Monster screenshot of that client.
@@ -59,7 +61,7 @@ Glob the project folder and the input folder(s) and report a short table of what
 | Build HTML (with AmpScript) | `*.html` in project root / `build/` | **Yes** | stop |
 | Other versions (A/B, segments) | other `*.html` | no | A/B diff skipped |
 | Jira export | `*.doc` / `*.docx` / `*.html` from Jira (input folder) | strongly | subject/preheader/URLs/campaign become MANUAL |
-| Figma PDF | `*.pdf` in the input folder (same export `/generate-projectmiddle01` uses); desktop + mobile if both exist | strongly | copy diff + 1:1 review become MANUAL |
+| Figma PDF | `*.pdf` in the input folder (same export `/generate-projectmiddle01` uses): the **desktop (640px) and mobile (320px) frames** — two files, or one file with both pages. Pass every one of them with its own `--figma` | strongly | copy diff + 1:1 review become MANUAL; with only one frame, the other mode's 1:1 is MANUAL |
 | Inbox Monster previews export | `*.zip` in the input folder or `qa/` (Rendering report → ⋯ → **Export Previews**) | for rendering checks | all rendering/dark-mode/font/emoji checks MANUAL |
 | Inbox Monster HTML | `*.html` in the input folder or `qa/` (name usually starts with the test subject, e.g. `TEST_-_DEV_-_…`) (Rendering report → ⋯ → **Download the HTML Content**) | recommended | tracked links + post-send size downgraded |
 | Test send | `*.eml` in the input folder or `qa/` | optional | only adds From name + List-Unsubscribe headers on top of the IM HTML |
@@ -70,7 +72,7 @@ Glob the project folder and the input folder(s) and report a short table of what
 
 Create `qa/` in the project folder if it doesn't exist, plus a scratch folder `qa/.work/`.
 
-**Deliverables vs. scratch files.** The developer only ever opens `qa/qa_report_<SegmentName>.pdf` and the checklist `.xlsx`, so those are the only files this command leaves behind (along with the input copies from Step 1a and the unzipped `qa/screens/`). Everything the scripts pass between each other — `expected.json`, `qa_results*.json`, `checklist_results.json`, and the report's `qa-report.md` source — goes in `qa/.work/` and is deleted in Step 6 once the PDF and xlsx exist. On Windows `.json` often opens in an unrelated app (e.g. After Effects), so never point the developer at a JSON file; every finding belongs in the report or the checklist.
+**Deliverables vs. scratch files.** The developer only ever opens `qa/qa_report_<SegmentName>.pdf` and the checklist `.xlsx`, so those are the only files this command leaves behind (along with the input copies from Step 1a, the unzipped `qa/screens/`, and `qa/figma-diffs/` when there are Figma 1:1 findings). Everything the scripts pass between each other — `expected.json`, `qa_results*.json`, `checklist_results.json`, and the report's `qa-report.md` source — goes in `qa/.work/` and is deleted in Step 6 once the PDF and xlsx exist. On Windows `.json` often opens in an unrelated app (e.g. After Effects), so never point the developer at a JSON file; every finding belongs in the report or the checklist.
 
 **Inbox Monster export zip:** unzip it into `qa/screens/` (Python `zipfile`, don't overwrite existing files). Map each image to a client from its filename (gmail / android / iphone / ios / apple mail / outlook / yahoo, and dark / light). Print the mapping; any image you can't map, look at it before guessing. The three required clients are Android Gmail, iOS Mail and Chrome Gmail — say which are missing.
 
@@ -108,14 +110,32 @@ Only put a key in `utm` if it is the same on every body link; per-link values be
 
 ```
 python .claude/scripts/qa/email_qa.py check --html "<build.html>" --expected qa/.work/expected.json \
-  --figma "<figma.pdf>" [--sent-html "<qa/IM download.html>"] [--eml "<qa/test.eml>"] \
+  --figma "<desktop figma.pdf>" --figma "<mobile figma.pdf>" [--sent-html "<qa/IM download.html>"] [--eml "<qa/test.eml>"] \
   [--version "<other.html>" ...] --out qa/.work/qa_results.json [--offline] [--no-validate]
 ```
+A Standard build's HTML Email Block only stitches Content Blocks, so pass the Inbox Monster HTML as `--sent-html`. The `layout` check then models the post-send HTML.
 Read the printed summary. It ends with a `segment_name:` line — the live `@SegmentName` from `ProjectAmpscript.amp` (also `segment_name` in `qa_results.json`). That is **`<SegmentName>`** everywhere below (report filename, checklist Project Name, checklist filename). If the script couldn't read one (MANUAL / placeholder), use `expected.campaign_name` instead and say so in the reply. Open `qa/.work/qa_results.json` only for the sections you need (`links`, `images`, `copy_blocks`, `redirects`) — don't dump the whole file or the whole HTML into context.
 
 If `utm_qa_check.py` exists in the repo (Glob for it), also run it against the Jira URL list and fold its result into the URL check.
 
 If Playwright is installed: `python .claude/scripts/qa/render.py "<build.html>" --outdir qa/renders`. If not, skip silently and note it.
+
+**Figma side-by-side slices** (needed for the Step 4 1:1 pass whenever there are Figma PDFs and Inbox Monster screenshots):
+```
+python .claude/scripts/qa/figma_compare.py --figma "<desktop figma.pdf>" --figma "<mobile figma.pdf>" --screens qa/screens --out qa/.work/compare
+```
+By default it picks the light-mode iPhone SE / iOS Mail, Android Gmail and Apple Mail desktop screenshots. Add `--screen "<file>"` to compare any other client as well. Each output PNG is one slice of the email: **Figma on the left, the client on the right, at the same CSS-px scale**, lined up top to bottom, with red lines on the email edges. It prints the viewport it assumed for each device, plus the client-vs-Figma height ratio.
+
+### What the `layout` check does
+
+`email_qa.py` models the email's horizontal layout at desktop 640px and mobile 320px (inline styles plus the mobile `@media` classes: `w-*`, `img-w-*`, `mobile-hidden`, `font-size-*`, …). It reads the Figma frames with the same parser `/generate-projectmiddle01` uses. It FLAGs:
+- dividers that line up on desktop but not on mobile, and dividers, cards or images that are flush with their card on desktop but not on mobile (e.g. a `w-90` table inside a `w-90` card, which comes out 81% wide);
+- fixed-px tables and images wider than the 320px viewport;
+- dividers whose count, extent or "edge to edge of the card" doesn't match Figma;
+- background-band order and button / card extents or colours that don't match Figma;
+- font size or text colour that differs from the matched Figma line (desktop inline vs the desktop frame, mobile class vs the mobile frame).
+
+It WARNs on line-height, alignment, left edge, image width, divider colour, card corners, and Figma blocks that mix two sizes. Heights and vertical spacing are not modelled; the slices cover those.
 
 ## Step 4 — Judgment checks (this is where you add value over the script)
 
@@ -127,13 +147,24 @@ Work through these; for each, cite evidence (element, alt text, URL, screenshot 
 - **UTMs:** only body links are tracked. Header and footer URLs must carry **no** UTM parameters — that's correct, never flag it as missing. A header/footer link that *does* have UTMs in the build is a FLAG. Compare UTMs to the Jira URL table for body links only. (In post-send HTML the script follows SFMC's click redirect and drops what SFMC appends at send — `ajs_uid`, `activity_id`, and the trailing `utm_source=salesforce&utm_medium=email` — so judge on `dest`, not on those.)
 
 1. **Copy diff triage** — go through `figma_copy` mismatches. Separate real copy errors (wording, punctuation, numbers, prices, dates, ®/™, superscript refs) from noise (Figma annotations, line-break differences, AmpScript-rendered text). Report only the real ones.
-2. **Figma 1:1 visual** — Read the Figma PDF pages (desktop and mobile frames) and compare to `qa/renders/*` or Inbox Monster screenshots, module by module, top to bottom: module order, missing/extra modules, image content, button style/color, header & footer variant, obvious spacing/alignment/size differences. State that this is a visual comparison at screenshot resolution — differences of a few pixels need a human with an overlay.
+2. **Figma 1:1** — this row is the one most likely to hide a miss, so it has its own procedure. The goal: **anything in the build that doesn't match Figma gets reported, unless it's on the allowed list below.**
+   1. **Triage the `layout` check first.** Every FLAG goes to the report. Look at each WARN in the matching slice, then call it FLAG (a real difference), keep it as WARN (can't tell), or drop it with a reason.
+   2. **Read every slice from `figma_compare.py` at full resolution.** That means desktop and mobile, top to bottom, one at a time, with no skipping. Never judge layout from a whole uncropped screenshot: it gets downscaled, and 1px rules and 10px insets disappear. For each slice, compare left vs right and note every difference in:
+      - **Edges and widths** — do dividers, borders, cards, bands, buttons and images start and end where Figma's do? Is anything edge-to-edge in one but inset in the other? Do rules inside a card run the full card width? Are the left and right gutters the same?
+      - **Size** — font size and weight, icon and image size, button height/width (full-width vs hug), border thickness, corner radius.
+      - **Colour** — backgrounds, text, links, rules/borders, buttons.
+      - **Alignment and wrap** — left/center/right, forced line breaks (`<br>` / `mobile-line-break`) and widows that differ from Figma, text sitting on the wrong background.
+      - **Spacing** — the gap above/below each heading, paragraph, image, button and divider; padding inside cards and bands. If one gap looks off by more than ~8px, say so and name the module.
+      - **Content** — missing, extra or reordered modules and elements, the wrong image or crop, an icon swapped, a mobile image swap that didn't happen.
+   3. **Allowed — don't flag** (known email-client limits, accepted by the team): Outlook desktop square corners (no `border-radius`) and missing gradients/background images; the Smart web font rendering only in Apple Mail / iOS Mail (everywhere else Arial, so wraps, widths and line breaks shift); Gmail / Outlook dark-mode inversion; Outlook desktop showing frame 1 of an animated GIF; header/footer dark-mode appearance; ±2px rounding of line-height and padding. Phones wider than Figma's 320px frame make fluid (`w-90` / `w-100`) parts wider and copy wrap less. Judge fixed sizes, insets and proportions on those devices, not absolute widths or total height. Anything **not** on this list is a finding, even when it looks deliberate. If you think the developer meant it, report it as WARN and say so; don't drop it.
+   4. **Status for row 7 (and 13 for mobile).** PASS only when the `layout` check has no unresolved FLAG/WARN **and** you read every desktop and mobile slice and found nothing. If slices couldn't be made (no screenshots, no pymupdf, or the navy header couldn't be found), the row is MANUAL and says exactly what wasn't compared. Never write "screenshot resolution" as a PASS caveat. If the resolution wasn't enough to tell, it isn't a PASS.
+   5. **Report each finding as its own line:** module, desktop/mobile, what Figma shows vs what the build shows, the slice file name, and where the code fix likely is (e.g. "move the `border-bottom` from the inner `w-90` table's `<td>` to the outer card `<td>`").
 3. **Alt text** — read the `images` inventory: does each alt describe the image / match the intake? Apply the checklist rules: only clickable images have underlined alt; alt color/size match surrounding live text (Blue copy on White/Sky20/Lime30/Cloud20; White on Blue/Red/Cerulean/Asphalt/Pewter/Slate; Yellow on Blue); icons = the number or "bullet" — **except** an icon may have `alt=""` when the text beside it has **both** a heading and body copy (e.g. icon + H3 + paragraph); an `alt=""` icon next to only a heading, or only a single body paragraph, is a FLAG (the script checks this and records `icon_alt_ok` per image — confirm against the screenshot when the layout is unusual); tel button = "Call"; mailto button = "Email"; 5-star graphic = "5 out of 5 stars"; H1 image alt = 36px Smart Medium / Arial Bold.
 4. **Data Spec & segment names** — the `data_spec` check reads `ProjectAmpscript.amp` next to the build HTML (or the inline `%%[ … ]%%` header on a Standalone / Via build) and works out which `@EmailType` / `@BusinessUnit` branch runs. It FLAGs: a live `@SegmentName` / `@SegmentGeneral` that is empty or still `EMC_SAMPLE…` (nothing fills them from the DE anymore, so they must be set by hand on every send, single-send campaigns included); `@DataSpec` not `Engage` / `MIF` on an AAA MWG campaign, or not matching `expected.data_spec`; and an Engage branch still calling `_CmpgnDataSpecVars_010725` / `_081126`, which re-read Segment Name / General from the DE and overwrite the manual values. A name that's set but differs from the Jira campaign name is a WARN — confirm it isn't a deliberate per-segment name. If the result is MANUAL (`ProjectAmpscript.amp` not in the folder), open it and check the same things by hand.
 5. **Lookups: test vs live DEs** — the `lookups` check scans the build HTML and every project content block it pulls in (`ProjectAmpscript.amp`, `ProjectMiddle01.htm`, `ProjectLegal.htm`, …) for `Lookup` / `LookupRows(CS)` / `LookupOrderedRows(CS)` / `ClaimRow` / `ClaimRowValue` / `DataExtensionRowCount`. Each call must read a test DE on test sends and Subscriber Preview, and the live DE on live sends, using the house pattern `IF _IsTestSend == 'true' OR _messagecontext == 'PREVIEW' THEN <TEST DE> ELSE <live DE> ENDIF`. The gate can wrap the call itself, or the `SET` of the DE-name variable the call is passed (an `IIF(...)` also works). The check FLAGs a lookup with no gate, a gate that uses `_DataSourceName`, and a live branch that reads a `*TEST*` DE. It WARNs on a gate that uses only one of the two (`_IsTestSend` alone misses previews; `_messagecontext` alone misses test sends, which run as `SEND`), and on a test branch whose DE name doesn't contain "test". An ungated read of a test DE can be deliberate, e.g. a seed list of pre-claimed codes. Confirm the intent in the AmpScript comments before you call it a bug. `NA` means the email has no lookups, so the row is left out of the report (see Step 5).
 6. **Personalization** — read the AmpScript blocks (Grep for `%%[` in the build). Check logic: fallbacks for empty fields, correct DE/attribute names vs the Jira ticket, subject-line personalization strings. If a `.eml` exists, confirm it rendered.
 7. **Legal** — business name in the © line matches the business unit; required legal for that unit present; numbered disclaimers start with a full-size number + one space; footer legal links underlined and Smart Medium / Arial Bold.
-8. **Rendering (only from `qa/screens/`)** — per screenshot, check: no mobile blue links (esp. iOS Gmail dark), dark-mode icon fills and legibility of body modules (header/footer excluded, see above), border-radius fallback consistency, Smart font weights in Apple Mail, Arial fallback keeps bold in Outlook, button borders, superscripts in Gmail, mobile image swaps, emoji glyphs. Name the screenshot for every finding.
+8. **Rendering (only from `qa/screens/`)** — per screenshot, cropped to one module at a time (never judge from the whole downscaled screenshot), check: no mobile blue links (esp. iOS Gmail dark), dark-mode icon fills and legibility of body modules (header/footer excluded, see above), border-radius fallback consistency, Smart font weights in Apple Mail, Arial fallback keeps bold in Outlook, button borders, superscripts in Gmail, mobile image swaps, emoji glyphs. Name the screenshot for every finding.
 9. **Show/hide** — if the `responsive` check lists desktop-hidden content, list those items so both versions get reviewed.
 
 ## Step 5 — Write `qa/.work/qa-report.md`
@@ -163,7 +194,9 @@ Result: N FLAG · N WARN · N MANUAL · N PASS
 
 Then render the PDF the team actually reads: `python .claude/scripts/qa/report_pdf.py qa/.work/qa-report.md --out "qa/qa_report_<SegmentName>.pdf"` → `qa/qa_report_<SegmentName>.pdf` (underscores, e.g. `qa/qa_report_DMC_MEMB_EML_CAM_ENG_QUICKQUACKLTO_111026.pdf`) (banner, count tiles, colored status badges, flagged rows tinted). It prints through headless Edge/Chrome — no extra installs. The converter understands exactly the structure above (title / `Inputs:` / `Result:` lines, `>` callout, `##` sections, pipe tables with a `Status` column, `- [#N Area] …` blocking items, numbered lists, `**bold**`, `` `code` ``), so keep the Markdown to that shape. If it reports no browser found, the styled `qa/qa_report_<SegmentName>.html` is left in place to print manually — say so in the reply.
 
-Spec → script check mapping: 1 campaign · 2 subject · 3 preheader · 4 send_date · 5 ab · 6 ampscript + data_spec + lookups · 7 figma_copy + header_footer + images + your visual pass · 8 legal · 9 links / links_sent / phone_text · 10 unsubscribe · 11 images + your alt-text pass · 12 screenshots only · 13 responsive + renders · 14 dark_mode · 15 fonts · 16 responsive (mobile images) · 17 emoji.
+Spec → script check mapping: 1 campaign · 2 subject · 3 preheader · 4 send_date · 5 ab · 6 ampscript + data_spec + lookups · 7 figma_copy + header_footer + images + **layout** + your slice-by-slice 1:1 pass · 8 legal · 9 links / links_sent / phone_text · 10 unsubscribe · 11 images + your alt-text pass · 12 screenshots only · 13 responsive + **layout (mobile)** + the mobile slices · 14 dark_mode · 15 fonts · 16 responsive (mobile images) · 17 emoji.
+
+Every Figma 1:1 FLAG (from the `layout` check or the slice pass) also goes under **Blocking (FLAG)** as `- [#7 Figma] …` or `- [#13 Mobile] …`. Under **Needs a human**, list the slices that hold WARN items by file name.
 
 ## Step 6 — Pre-fill the checklist
 
@@ -177,9 +210,10 @@ Spec → script check mapping: 1 campaign · 2 subject · 3 preheader · 4 send_
    - `Ampscript inspected`: fold in the `data_spec` result — Flagged if it FLAGged (placeholder/empty segment names, wrong or missing `@DataSpec`, old `CmpgnDataSpecVars` call).
    - `Lookups pull from test DEs`: from the `lookups` check. If it's `NA` (no lookups), use `{"status": "N/A", "applies": "No", "note": "No Lookup functions in this email"}`, which dims the row. Otherwise set `"applies": "Yes"`. PASS → `Pass`. FLAG → `Flagged`, with the note naming the call and DE. WARN → `""`, with a MANUAL note saying what to confirm. Use the same status for a WARN you've already confirmed is deliberate (e.g. a seed-code read): put the explanation in the note.
    - `Icons have appropriate alt`: Pass when every `alt=""` icon sits beside a heading + body copy; Flagged when any `alt=""` icon has only a heading or only body copy beside it.
+   - `Email matches Figma`: same status as spec row 7 (Step 4.2 rules). Flagged when there's any 1:1 FLAG; the note names the first one or two (e.g. "Mobile: service dividers 90% of card, Figma edge to edge"). `""` with a MANUAL note when the slice pass couldn't be done. `Alignment considered` and `Items coded separately for desktop/mobile` take their alignment and mobile findings from the same pass.
 3. `python .claude/scripts/qa/fill_checklist.py fill --template ".claude/templates/R1 QA Checklist.xlsx" --results qa/.work/checklist_results.json --out "qa/R1 QA Checklist - <SegmentName> - AUTO.xlsx" --column dev` (use `--column r1` if `--r1` was passed). The template is copied, never modified; findings go in a new "Auto-QA (Claude)" column G, yellow = needs a human.
-4. **Clean up.** If `qa/qa_report_<SegmentName>.pdf` and the checklist xlsx were both written, delete `qa/.work/` (Python `shutil.rmtree`). If either failed, keep `qa/.work/` so the run can be finished by hand, and say so in the reply. Only ever delete `qa/.work/` — never the user's inputs in `qa/` or `qa/screens/`.
+4. **Clean up.** Before deleting anything, copy every slice that a finding cites from `qa/.work/compare/` to `qa/figma-diffs/`, so the developer can see the evidence. That folder is the only extra output, and it only exists when there are 1:1 findings. Then, if `qa/qa_report_<SegmentName>.pdf` and the checklist xlsx were both written, delete `qa/.work/` (Python `shutil.rmtree`). If either failed, keep `qa/.work/` so the run can be finished by hand, and say so in the reply. Only ever delete `qa/.work/` — never the user's inputs in `qa/` or `qa/screens/`.
 
 ## Step 7 — Reply in chat
 
-≤ 15 lines: the counts, the blocking flags (one line each), the top "needs a human" items, and the output paths (`qa/qa_report_<SegmentName>.pdf` first, then the checklist xlsx; if the PDF failed, point at the kept `qa/.work/qa-report.md` and `qa/qa_report_<SegmentName>.html` instead), and a reminder that the Inbox Monster proofing URLs in the checklist still need filling in by hand (plus Developer Name, if the ticket was unassigned). Don't repeat the whole report.
+≤ 15 lines: the counts, the blocking flags (one line each), the top "needs a human" items, and the output paths (`qa/qa_report_<SegmentName>.pdf` first, then the checklist xlsx, then `qa/figma-diffs/` if it was written; if the PDF failed, point at the kept `qa/.work/qa-report.md` and `qa/qa_report_<SegmentName>.html` instead), and a reminder that the Inbox Monster proofing URLs in the checklist still need filling in by hand (plus Developer Name, if the ticket was unassigned). Don't repeat the whole report.

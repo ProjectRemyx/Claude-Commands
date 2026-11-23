@@ -19,6 +19,8 @@ scripts/
   de_tabs.py                     Data Extension .xls tab prune / dedupe / rename
   qa/
     email_qa.py                  /qa-email deterministic checks (links, images, copy, legal, AmpScript, Data Spec, size, validation)
+    layout_qa.py                 `layout` check: desktop 640 / mobile 320 geometry + type vs the Figma frames
+    figma_compare.py             Figma-vs-client side-by-side slices for the visual 1:1 pass
     report_pdf.py                QA report Markdown -> styled PDF (headless Edge/Chrome)
     fill_checklist.py            pre-fills the R1 QA Checklist .xlsx
     render.py                    optional Playwright renders
@@ -149,7 +151,7 @@ What it does:
 
 1. **Asks where the inputs are, then inventories them** and says which checks drop to MANUAL because something is missing.
 2. **Builds `qa/.work/expected.json`** from the Jira export — campaign name, subject, preheader, send date, A/B, business unit, Data Spec, UTMs, the URL table, required legal.
-3. **Runs `email_qa.py check`** — links and UTMs (body only; header/footer must carry none), redirects, images and alt text, copy vs. the Figma PDF, legal, AmpScript syntax, **Data Spec & segment names**, tracking pixel / impression regions, fonts, dark mode, responsive swaps, emoji, size and Gmail clipping, and Nu HTML Checker validation.
+3. **Runs `email_qa.py check`** — links and UTMs (body only; header/footer must carry none), redirects, images and alt text, copy vs. the Figma PDF, **Figma 1:1 layout** (dividers, cards, bands, buttons, images and type modelled at 640 / 320 and compared with the Figma desktop + mobile frames; desktop-vs-mobile inconsistencies such as a rule that's flush with its card on desktop but 90% of it on mobile), legal, AmpScript syntax, **Data Spec & segment names**, tracking pixel / impression regions, fonts, dark mode, responsive swaps, emoji, size and Gmail clipping, and Nu HTML Checker validation.
 4. **Judgment pass** over the Figma PDF and Inbox Monster screenshots — copy-diff triage, 1:1 visual, alt-text rules, personalization, legal, rendering (body modules only for dark mode).
 5. **Writes `qa/qa_report_<SegmentName>.pdf`** and a pre-filled copy of the R1 QA Checklist — Project Name = SegmentName, Developer Name = the ticket's Assignee, R1 QA due date = the ticket's R1 QA Date; the Inbox Monster proofing URLs are left for the developer (`--r1` writes the R1 column instead of Dev). Intermediate JSON and the report Markdown go in `qa/.work/`, which is deleted once both outputs exist.
 
@@ -213,17 +215,18 @@ Requires `xlrd` 2.0.1 + `pywin32` + Microsoft Excel.
 
 ```
 py .claude/scripts/qa/email_qa.py doc-text "<jira export>"
-py .claude/scripts/qa/email_qa.py check --html "<build.html>" --expected qa/.work/expected.json --figma "<figma.pdf>" --out qa/.work/qa_results.json [--sent-html …] [--eml …] [--version …] [--offline] [--no-validate]
+py .claude/scripts/qa/email_qa.py check --html "<build.html>" --expected qa/.work/expected.json --figma "<desktop.pdf>" --figma "<mobile.pdf>" --out qa/.work/qa_results.json [--sent-html …] [--eml …] [--version …] [--offline] [--no-validate]
+py .claude/scripts/qa/figma_compare.py --figma "<desktop.pdf>" --figma "<mobile.pdf>" --screens qa/screens --out qa/.work/compare
 ```
 
-`doc-text` flattens the Jira export to `field | value` lines. `check` prints a FLAG / WARN / MANUAL / PASS summary and writes the full results to JSON. The companion scripts in `scripts/qa/` turn the report into a PDF (`report_pdf.py`), fill the checklist (`fill_checklist.py`), and render screenshots if Playwright is installed (`render.py`).
+`doc-text` flattens the Jira export to `field | value` lines. `check` prints a FLAG / WARN / MANUAL / PASS summary and writes the full results to JSON; its `layout` check comes from `layout_qa.py`. `figma_compare.py` finds the email in each Inbox Monster screenshot by its navy header and writes numbered slices with the Figma frame on the left and the client on the right, at the same CSS-px scale. `/qa-email` reads every slice for the 1:1 pass. The companion scripts in `scripts/qa/` turn the report into a PDF (`report_pdf.py`), fill the checklist (`fill_checklist.py`), and render screenshots if Playwright is installed (`render.py`).
 
-Requires `beautifulsoup4`, `requests`, `pillow`, `pypdf`, `openpyxl` (optional `playwright`).
+Requires `beautifulsoup4`, `requests`, `pillow`, `pypdf`, `openpyxl`, plus `pymupdf` and `numpy` for the Figma 1:1 checks (optional `playwright`).
 
 ## Requirements
 
 - **Python 3.12**, callable as `py`
-- **Packages**: `pywin32`, `pymupdf`, `xlrd` 2.0.1, `xlwt`, `openpyxl`; for `/qa-email` also `beautifulsoup4`, `requests`, `pillow`, `pypdf` (optional `playwright`)
+- **Packages**: `pywin32`, `pymupdf`, `xlrd` 2.0.1, `xlwt`, `openpyxl`; for `/qa-email` also `beautifulsoup4`, `requests`, `pillow`, `pypdf`, `numpy` (optional `playwright`)
 - **Microsoft Word and Excel installed** — both `parse_intake.py` and `de_tabs.py` drive them over COM, so these commands are Windows-only
 - Claude Code, run with `BoilerplateV2` (or a project folder under it) as the working directory
 
