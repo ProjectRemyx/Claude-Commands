@@ -42,6 +42,8 @@ ul, ol { margin: 0 0 10px; padding-left: 20px; }
 li { margin: 0 0 6px; break-inside: avoid; }
 ul.blocking { list-style: none; padding: 0; }
 ul.blocking li { background: #fdecec; border-left: 4px solid #c62828; border-radius: 0 6px 6px 0; padding: 7px 10px; }
+ul.warnings { list-style: none; padding: 0; }
+ul.warnings li { background: #fff4e0; border-left: 4px solid #d97706; border-radius: 0 6px 6px 0; padding: 7px 10px; }
 .tag { display: inline-block; background: #003087; color: #fff; font-size: 9px; font-weight: 600;
        border-radius: 3px; padding: 1px 6px; margin-right: 4px; vertical-align: 1px; }
 table { width: 100%; border-collapse: collapse; margin: 0 0 12px; font-size: 9.5px; }
@@ -192,7 +194,8 @@ def md_to_html(md):
                 else:
                     break
             tag = "ol" if ordered else "ul"
-            cls = ' class="blocking"' if not ordered and section.startswith("blocking") else ""
+            cls = "" if ordered else (' class="blocking"' if section.startswith("blocking")
+                                      else ' class="warnings"' if section.startswith("warning") else "")
             out.append(f"<{tag}{cls}>" + "".join(render_list_item(t, ordered) for t in items) + f"</{tag}>")
             continue
         buf = []
@@ -240,12 +243,17 @@ def main():
     if not browser:
         print(f"No Edge/Chrome found — open and print to PDF manually: {html_path}")
         return 1
+    before = out.stat().st_mtime if out.exists() else None
     with tempfile.TemporaryDirectory() as profile:  # isolated profile so an open browser window doesn't interfere
         cmd = [browser, "--headless=new", "--disable-gpu", "--no-pdf-header-footer", "--no-first-run",
                f"--user-data-dir={profile}", f"--print-to-pdf={out}", html_path.as_uri()]
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     if not out.exists() or out.stat().st_size == 0:
         print(f"PDF render failed — HTML kept at {html_path}")
+        return 1
+    if before is not None and out.stat().st_mtime == before:  # the browser fails silently on a locked file
+        print(f"PDF NOT updated — {out.name} is probably open in a viewer; close it and re-run, "
+              f"or pass a different --out. HTML kept at {html_path}")
         return 1
     if not a.keep_html:
         html_path.unlink()

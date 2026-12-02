@@ -406,8 +406,10 @@ def check_links(soup, raw, amp_vars, expected, order, offline, legal_pos, legal_
     exp_urls = expected.get("urls") or []
     def base(u): s = urlsplit(u); return (s.netloc.lower().replace("www.", "") + s.path.rstrip("/")).lower()
     if exp_urls:
-        # the Jira URL table only covers body content; header/footer links are shared and untracked
-        web = [l for l in links if l["kind"] == "web" and l["region"] == "body" and not TRACKED.match(l["dest"])]
+        # the Jira URL table covers body content plus the project's own legal links (e.g. "Section 4 (Footer)" T&C);
+        # the shared header/footer nav is untracked and never on it
+        web = [l for l in links if l["kind"] == "web" and (l["region"] == "body" or l.get("legal_region"))
+               and not TRACKED.match(l["dest"])]
         for e in exp_urls:
             eu = e["url"] if isinstance(e, dict) else e
             label = (e.get("label", "") + " ") if isinstance(e, dict) else ""
@@ -429,6 +431,21 @@ def check_links(soup, raw, amp_vars, expected, order, offline, legal_pos, legal_
             diff, m = min(diffs, key=lambda x: (len(x[0]), 0 if want and kind_of(x[1]) == want else 1))
             if diff:
                 flags.append(f"Params differ from Jira for {label}[{m['text'][:30]}]: " + "; ".join(diff))
+            # scheme / host / path vs the Jira URL as written. Host case is ignored (hosts are case-insensitive).
+            # Team rule: a URL whose ONLY difference is an added/missing "www." is a WARN for manual review;
+            # any other difference (http vs https, path or path case) stays a blocking FLAG.
+            gs, es = urlsplit(m["dest"]), urlsplit(eu)
+            gh, eh = gs.netloc.lower(), es.netloc.lower()
+            if gs.scheme.lower() != es.scheme.lower():
+                flags.append(f"Scheme differs from Jira for {label}[{m['text'][:30]}]: got {gs.scheme}:// expected {es.scheme}://")
+            if gs.path.rstrip("/") != es.path.rstrip("/"):
+                flags.append(f"Path differs from Jira for {label}[{m['text'][:30]}]: got {gs.path!r} expected {es.path!r}")
+            if gh != eh:
+                if gh.removeprefix("www.") == eh.removeprefix("www."):
+                    warns.append(f"URL differs from Jira only by “www.” for {label}[{m['text'][:30]}]: "
+                                 f"got {gs.netloc} expected {es.netloc} — WARN, review manually")
+                else:
+                    flags.append(f"Host differs from Jira for {label}[{m['text'][:30]}]: got {gs.netloc} expected {es.netloc}")
         exp_bases = {base(e["url"] if isinstance(e, dict) else e) for e in exp_urls}
         extra = sorted({base(l["dest"]) for l in web if base(l["dest"]) not in exp_bases and not l["legal_region"]})
         if extra:
@@ -901,22 +918,64 @@ def check_emoji(subject, preheader_text, blocks):
         hits + (["Check rendering in Inbox Monster: Outlook desktop (Segoe, monochrome), Gmail web (image swap), Android"] if hits else []), [17])
 
 
+def measure_images(html_text, offline):
+    """Weight / format / frame count of every unique http image in an HTML document (e.g. the post-send HTML,
+    when the build only stitches Content Blocks and its own soup has no body images)."""
+    if offline:
+        return []
+    urls = sorted(set(re.findall(r"<img[^>]+src=[\"'](https?://[^\"']+)", html_text, re.I)))
+    inv = []
+    for f in pmap(lambda u: fetch(u, want_body=True), urls):
+        body = f.get("body")
+        if not body or f.get("status", 0) >= 400:
+            continue
+        row = {"src": f["url"], "kb": round(len(body) / 1024, 1)}
+        if Image:
+            try:
+                im = Image.open(io.BytesIO(body))
+                row.update(fmt=im.format, natural=im.size, frames=getattr(im, "n_frames", 1))
+            except Exception:
+                pass
+        inv.append(row)
+    return inv
+
+
+def is_content_gif(r):
+    """A real GIF in the creative (animated, or at least 100px wide) — not a 1x1 spacer / tracking pixel."""
+    fmt = (r.get("fmt") or ("GIF" if re.search(r"\.gif(\?|$)", r.get("src", ""), re.I) else "")).upper()
+    return fmt == "GIF" and (r.get("frames", 1) > 1 or (r.get("natural") or (0, 0))[0] >= 100)
+
+
 def check_size(raw, eml_html, img_inv):
     b = len(raw.encode("utf-8"))
     d = [f"Build HTML: {b/1024:.1f} KB (SFMC adds tracking/wrappers on send)"]
     status = "PASS"
+    html_kb = b / 1024
     if eml_html:
         e = len(eml_html.encode("utf-8"))
-        d.append(f"Post-send HTML (from .eml): {e/1024:.1f} KB")
+        html_kb = max(html_kb, e / 1024)
+        d.append(f"Post-send HTML: {e/1024:.1f} KB")
         if e > 102 * 1024:
             status = "FLAG"; d.append("Over 102 KB — Gmail will clip")
     elif b > 90 * 1024:
         status = "WARN"; d.append("Build HTML over 90 KB — likely to clip after SFMC adds tracking; verify with a test send")
-    imgkb = sum(r.get("kb", 0) for r in img_inv)
-    total = b / 1024 + imgkb
+    seen, imgs = set(), []
+    for r in img_inv:  # count each image file once, even when desktop + mobile copies share a src
+        if r.get("kb") and r.get("src") not in seen:
+            seen.add(r.get("src")); imgs.append(r)
+    imgkb = sum(r["kb"] for r in imgs)
+    total = html_kb + imgkb
     d.append(f"HTML + images ≈ {total:.0f} KB (limit 600 KB)" + ("" if imgkb else " — images not measured (offline?)"))
     if total > 600:
-        status = "FLAG"
+        heavy = sorted(imgs, key=lambda r: -r["kb"])[:3]
+        d.append("Heaviest: " + ", ".join(f"{r['src'].rsplit('/', 1)[-1][:40]} {r['kb']:.0f} KB" for r in heavy))
+        gifs = [r for r in imgs if is_content_gif(r)]
+        if gifs:  # team rule: a GIF creative may run over 600 KB — review, don't block
+            status = "FLAG" if status == "FLAG" else "WARN"
+            d.append(f"Over 600 KB but the email contains a GIF ({', '.join(r['src'].rsplit('/', 1)[-1][:40] for r in gifs)}) — "
+                     "WARN by team rule; compress where possible")
+        else:
+            status = "FLAG"; d.append("Over 600 KB and no GIF — blocking")
     add("size", "Message size & Gmail clipping", status, d, [], ["Total message size", "Gmail clipping"])
 
 
@@ -1212,6 +1271,14 @@ def check_lookups(html_path, raw):
     if uses_dsn and flags:
         flags.insert(0, "Test/live branching uses _DataSourceName, which doesn't tell a test send from a live one — "
                         "switch to IF _IsTestSend == 'true' OR _messagecontext == 'PREVIEW' THEN <TEST DE> ELSE <live DE> ENDIF")
+    # Team rule: gating only blocks when the email redeems codes (ClaimRow / ClaimRowValue) — a test send against the
+    # live DE would burn real codes. Plain reads (Lookup / LookupRows / RowCount …) get a WARN instead.
+    claims = sorted({f"{src}: {fn}" for src, fn, *_ in found if fn.lower().startswith("claimrow")})
+    if flags and not claims:
+        warns = [f + " — WARN: no ClaimRow redemption in this email" for f in flags] + warns
+        flags = []
+    elif claims:
+        d.append("ClaimRow redemption used (" + ", ".join(claims) + ") — any gating issue is blocking")
     status = "FLAG" if flags else ("WARN" if warns else "PASS")
     add("lookups", "Lookups: test vs live data extensions", status,
         flags + warns + d + [f"{len(found)} lookup call(s) found"], [6], ["Lookups pull from test DEs"])
@@ -1274,7 +1341,10 @@ def run_check(a):
     else:
         check_layout(raw, a.figma, "Layout modelled on the build HTML")
     check_emoji(subject, pre.get_text().split("‌")[0].strip() if pre else "", blocks)
-    check_size(raw, eml_html, img_inv)
+    body_imgs = [r for r in img_inv if r.get("kb")]
+    if block_only and eml_html and not body_imgs:  # images live in the Content Blocks: weigh the post-send HTML's
+        body_imgs = measure_images(eml_html, a.offline)
+    check_size(raw, eml_html, body_imgs)
     check_basics(soup, raw)
     check_validation([a.html] + (a.version or []), not (a.offline or a.no_validate))
 
