@@ -88,7 +88,9 @@ Each row gives `placement`, `section` (from a `(section N)` prefix — this matc
 
 Match rows to elements by `section` first, then by label: `cell_instructions` normally equals the button label or link text, so "DMV Services" → the `<a>` around "DMV Services". Then:
 
-- **Never HTML-escape the URL.** Paste the URL **verbatim**, including all `utm_*` params, and keep every `&` as a literal `&` — an `&amp;` inside an `href` breaks the query string in SFMC's link wrapping and in some clients, so the tracking params stop joining. Never edit, shorten, "tidy", or entity-encode one.
+- **Enter every URL exactly as the Jira ticket has it.** Paste it **verbatim**, with every `utm_*` param it carries — **including `utm_source` and `utm_medium`**. Never remove, reorder, add, or rewrite a param. SFMC no longer appends `utm_source` / `utm_medium` at send, so the ticket's URL is the only source of those values. Stripping them leaves the link with no source/medium.
+- **Never HTML-escape the URL.** Keep every `&` as a literal `&`. An `&amp;` inside an `href` breaks the query string in SFMC's link wrapping and in some clients, so the tracking params stop joining. Never edit, shorten, "tidy", or entity-encode one.
+- **Flag, don't fix.** If a URL looks wrong, wire it as supplied and list it in the Step 8 report. Examples: a duplicated or empty param, `?` used twice, a space or other unencoded character, `http://` instead of `https://`, a `utm_content` that doesn't match its element, or UTMs that differ from the other body links. Correcting the URL is the ticket owner's call.
 - Per `CLAUDE.md`: no URLs inside AMPscript variable values, and no link aliases.
 - A row of type `Image` means that image is wrapped in an `<a>` — restore the module's link wrapper if you dropped it.
 - If an element in the creative has **no** matching row, leave the example `href` and list it in Step 8 as still-placeholder. If a row has no matching element, say so — it usually means a section was missed.
@@ -367,7 +369,7 @@ Print:
 - **Type scale applied** — a small table of element → desktop size / mobile class, and any size you rounded or any class you had to add to `ProjectCSS.htm`. Confirm every pair is 1.5× at both breakpoints.
 - **Personalization** — any `@FirstNameIntro*` value you wrote into `ProjectAmpscript.amp`, showing how both the fallback and personalized branches read as full sentences.
 - **Weight/copy deltas applied** — the list from Step 2d and what the user confirmed for each.
-- **URLs wired** — each element → its `utm_content` value, so a mismatch is easy to spot; plus any Campaign URLs row with no matching element, or element with no row. Grep the file for `amp;` first: any hit inside an `href` is an escaping bug — fix it before reporting.
+- **URLs wired** — each element → its `utm_content` value, so a mismatch is easy to spot; plus any Campaign URLs row with no matching element, or element with no row. Grep the file for `amp;` first: any hit inside an `href` is an escaping bug — fix it before reporting. Confirm each `href` matches its Jira URL character for character, `utm_source` / `utm_medium` included. List every URL you flagged under Step 2c's "Flag, don't fix".
 - **Inter-module spacing** — confirm the gap between every pair of adjacent modules is 30px desktop / 20px mobile, and name the module whose bottom padding you kept (it should be the last one, and only the last one).
 - **Sections built by hand or as placeholder images** — what you chose and why, for anything with no module match.
 - **Copy filled in** — plus any slot left as placeholder because the creative didn't cover it.

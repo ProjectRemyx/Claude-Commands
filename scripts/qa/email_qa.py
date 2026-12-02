@@ -290,7 +290,8 @@ SFMC_APPENDED = ("ajs_uid", "activity_id")  # SFMC web-analytics params; everyth
 
 
 def strip_sfmc(url):
-    """Drop the params SFMC appends at send (ajs_uid, activity_id, and the utm_source=salesforce/utm_medium=email after them)."""
+    """Drop the web-analytics params SFMC appends at send (ajs_uid, activity_id, and anything after them).
+    SFMC no longer appends utm_source / utm_medium; any that precede ajs_uid come from the Jira URL and are kept."""
     return re.sub(r"[?&](?:%s)=.*$" % "|".join(SFMC_APPENDED), "", url)  # string cut keeps the original encoding
 
 
