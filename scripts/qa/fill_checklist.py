@@ -8,13 +8,14 @@ fill_checklist.py — write /qa-email results into a COPY of the R1 QA Checklist
 
 checklist_results.json:
 {
-  "project_name": "<SegmentName>",                      (optional → C5 Project Name)
-  "developer": "<Jira Assignee>",                      (optional → C6 Developer Name)
-  "r1_due_date": "05/Nov/26 | 2026-11-05 | 11/05/2026", (optional → C10 R1 QA due date, the Jira "R1 QA Date")
+  "project_name": "<SegmentName>",                      (optional → Project Name)
+  "developer": "<Jira Assignee>",                      (optional → Developer Name)
+  "r1_due_date": "05/Nov/26 | 2026-11-05 | 11/05/2026", (optional → R1 QA due date, the Jira "R1 QA Date")
   "rows": [ {"match": "Phone numbers underlined", "status": "Pass|Flagged|N/A|", "note": "...",
              "applies": "Yes|No"} ]                       (applies optional → column E; "No" dims the row)
 }
-The Inbox Monster proofing URLs (C7–C9) are never filled — the developer adds them.
+The Inbox Monster proofing URLs and SFMC Path are never filled — the developer adds them.
+Info cells are found by their column-B label in PROJECT INFO & LINKS, not by fixed address.
 `match` is a case-insensitive substring of the Check text (column B). Empty status = left for a human;
 the note still goes in the new "Auto-QA" column G. The template is never modified.
 """
@@ -43,6 +44,14 @@ def find_header(ws):
         if row[0].value == "Check" and row[1].value == "Dev":
             return row[0].row
     return None
+
+
+def info_cell(ws, label):
+    """Column-C cell beside a PROJECT INFO & LINKS label (column B)."""
+    for r in range(1, 30):
+        if str(ws.cell(r, 2).value or "").strip().lower() == label.lower():
+            return ws.cell(r, 3)
+    sys.exit(f"Template has no {label!r} row in PROJECT INFO & LINKS")
 
 
 def check_rows(ws):
@@ -87,18 +96,19 @@ def main():
             h.border = copy(src.border)
 
     if res.get("project_name"):
-        ws["C5"] = res["project_name"]
+        info_cell(ws, "Project Name").value = res["project_name"]
     if res.get("developer"):
-        ws["C6"] = res["developer"]
+        info_cell(ws, "Developer Name").value = res["developer"]
     if res.get("r1_due_date"):
+        due = info_cell(ws, "R1 QA due date")
         d = parse_date(res["r1_due_date"])
         if d:
-            ws["C10"] = d
-            ws["C10"].number_format = "mm/dd/yyyy"
+            due.value = d
+            due.number_format = "mm/dd/yyyy"
         else:  # unrecognised format: keep the Jira text rather than drop it
-            ws["C10"] = str(res["r1_due_date"])
+            due.value = str(res["r1_due_date"])
             print(f"R1 due date {res['r1_due_date']!r} not parsed as a date — written as text")
-    # C7–C9 Inbox Monster proofing URLs are left for the developer.
+    # Inbox Monster proofing URLs and SFMC Path are left for the developer.
 
     unmatched, used = [], set()
     for item in res.get("rows", []):
